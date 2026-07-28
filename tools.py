@@ -67,7 +67,7 @@ def get_file_size_kb(file_path: str) -> float:
 
     
 # ====== List File Directory Tool ======
-def list_directory(self, folder_path: str) -> str:
+def list_directory(folder_path: str) -> str:
     try:
         abs_path = os.path.abspath(folder_path)
         if not os.path.exists(abs_path):
@@ -78,7 +78,7 @@ def list_directory(self, folder_path: str) -> str:
         
         structure = []
         structure.append(f"Projects Root: {abs_path}\n")
-
+        
         for root, dirs, files in os.walk(abs_path):
             # Skip blocked directories
             dirs[:] = [d for d in dirs if not is_path_blocked(d)]
@@ -106,7 +106,7 @@ def list_directory(self, folder_path: str) -> str:
 
 
 # ====== Read file Tool ======
-def read_file(self, file_path: str) -> str:
+def read_file(file_path: str) -> str:
     try:
         abs_path = os.path.abspath(file_path)
 
@@ -138,7 +138,7 @@ def read_file(self, file_path: str) -> str:
 
 
 # ====== Write Report Tool ======
-def write_report(self, content: str, project_name: Optional[str] = None) -> str:
+def write_report(content: str, project_name: Optional[str] = None) -> str:
     try:
         # Create reports directory if it doesn't exist
         reports_dir = os.path.join(os.getcwd(), "reports")
@@ -164,6 +164,14 @@ def write_report(self, content: str, project_name: Optional[str] = None) -> str:
         return f"Failed to write report: {str(e)}"
 
 
+
+# ====== Function Registry =======
+available_tools = {
+    "web_search": web_search,
+    "list_directory": list_directory,
+    "read_file": read_file,
+    "write_report": write_report
+}
 
 
 # ========================================================================================
