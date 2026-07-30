@@ -1,8 +1,8 @@
 import os
+from datetime import datetime, UTC
+
 from dotenv import load_dotenv
 from tavily import TavilyClient
-from typing import Optional
-from datetime import datetime
 
 
 load_dotenv()
@@ -13,7 +13,7 @@ load_dotenv()
 # ========================================================================================
 
 # ====== Web Search Tool ======
-def web_search(self, query: str) -> str:
+def web_search(query: str) -> str:
     try:
         client = TavilyClient(api_key=os.getenv("TAVILY_API_KEY"))
 
@@ -38,14 +38,15 @@ def web_search(self, query: str) -> str:
 
         return output.strip() if output.strip() else f"No results found for {query}"
         
-    except Exception as e:
-        return f"Search failed: {str(e)}"
+    except (ValueError, RuntimeError, OSError) as e:
+        return f"Search failed: {e}"
 
 
 
 # ====== SAFETY CONSTRAINTS =======
 BLOCKED_PATHS = ['.env', '.git', 'node_modules', '__pycache__', '.venv', 'venv', 'vendor', 'public', 'storage', 'config', 'bootstrap']
 MAX_FILE_SIZE_KB = 50
+MAX_CHARS = 8000 # 3000
 ALLOWED_EXTENSIONS = ['.py', '.php', '.js', '.ts', '.md', '.css', '.json', '.yaml', '.txt']
 
 # helper function
@@ -62,7 +63,7 @@ def get_file_size_kb(file_path: str) -> float:
     """Return file size in KB."""
     try:
         return os.path.getsize(file_path) / 1024
-    except Exception:
+    except (FileNotFoundError, PermissionError, OSError, TypeError, ValueError):
         return 0
 
     
@@ -101,8 +102,8 @@ def list_directory(folder_path: str) -> str:
 
         return "\n".join(structure[:300]) # Limit total lines
     
-    except Exception as e:
-        return f"Directory listing error: {str(e)}"
+    except (FileNotFoundError, PermissionError, IsADirectoryError, OSError) as e:
+        return f"Directory listing error: {e}"
 
 
 # ====== Read file Tool ======
@@ -130,38 +131,42 @@ def read_file(file_path: str) -> str:
         with open(abs_path, 'r', encoding='utf-8', errors='ignore') as f:
             content = f.read()
 
-        rel_path = os.path.relpath(abs_path, start=os.getcwd())
-        return f"--- File: {rel_path} ---\n\n{content}"
+        # Cap the content before returning it
+        if len(content) > MAX_CHARS:
+            original_length = len(content)
+            content = content[:MAX_CHARS] + f"\n\n...[TRUNCATED — showing {MAX_CHARS} of {original_length} characters]"
+
+        return f"--- File: {abs_path} ---\n\n{content}"
     
-    except Exception as e:
-        return f"Failed to read file: {str(e)}"
+    except (FileNotFoundError, PermissionError, IsADirectoryError, OSError) as e:
+        return f"Failed to read file: {e!s}"
 
 
 # ====== Write Report Tool ======
-def write_report(content: str, project_name: Optional[str] = None) -> str:
+def write_report(content: str, project_name: str | None) -> str:
     try:
         # Create reports directory if it doesn't exist
         reports_dir = os.path.join(os.getcwd(), "reports")
         os.makedirs(reports_dir, exist_ok=True)
 
         # Generate filename
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S_%f")
         safe_name = project_name.replace(" ", "_").lower() if project_name else "project"
         filename = f"analysis_{safe_name}_{timestamp}.md"
         filepath = os.path.join(reports_dir, filename)
 
         # Add metadata header to every report
         header = "# Project Analysis Report\n\n"
-        header += f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        header += f"**Generated:** {datetime.now(tz=UTC).strftime('%Y-%m-%d %H:%M:%S')}\n"
         header += f"**Project:** {project_name or 'Unknown'}\n\n---\n\n"
 
         with open(filepath, 'w', encoding='utf-8') as f:
             f.write(header + content)
 
         return f"✅ Report successfully saved to: {filepath}"
-    
-    except Exception as e:
-        return f"Failed to write report: {str(e)}"
+
+    except (AttributeError, OSError, TypeError, ValueError) as e:
+        return f"Failed to write report: {e!s}"
 
 
 
@@ -191,9 +196,9 @@ tools = [
                         "type": "string",
                         "description": "Search query string optimised for web search"
                     }
-                }
+                },
+                "required": ["query"]
             },
-            "required": ["query"]
         }
     },
     {
@@ -208,9 +213,9 @@ tools = [
                         "type": "string",
                         "description": "project directory paths"
                     }
-                }
+                },
+                "required": ["folder_path"]
             },
-            "required": ["folder_path"]
         }
     },
     {
@@ -225,9 +230,9 @@ tools = [
                         "type": "string",
                         "description": "absolute path of file to read"
                     }
-                }
+                },
+                "required": ["file_path"]
             },
-            "required": ["file_path"]
         }
     },
     {
@@ -246,10 +251,9 @@ tools = [
                         "type": "string",
                         "description": "Optional project name for the report filename"
                     }
-                }
+                },
+                "required": ["content"]
             },
-            "required": ["content"]
         }
     }
 ]
-
