@@ -3,14 +3,15 @@ import os
 import time
 
 from dotenv import load_dotenv
-from groq import Groq, RateLimitError
+from providers import call_llm, build_assistant_message
+from groq import RateLimitError
 
 from tools import available_tools, tools
 
 load_dotenv()
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+groq_model = os.getenv("GROQ_MODEL")
+ollama_model = os.getenv("OLLAMA_MODEL")
 
 
 # ========================================================================================
@@ -48,20 +49,22 @@ def clear_old_tool_results(messages: list, keep_recent: int = 6) -> list:
 # ========================================================================================
 #  Agent 
 # ========================================================================================
-def agent(user_query: str, max_iteration: int = 20):
+def agent(user_query: str, provider: str = "groq", model: str | None = None, max_iteration: int = 20):
+    default_models = {"groq": groq_model, "ollama": ollama_model}
+    model = model or default_models[provider]
+
     messages = [
         {
             "role": "system",
             "content": (
                 "You are a Senior Software Architect & Code Reviewer. "
-                "This is a small project (5-15 files). Explore efficiently: "
-                "start with list_directory, then prioritize README and entry-point "
-                "files (main.py, index.js, app entry points) before diving into "
-                "supporting modules. Read at most 10 files total before writing "
-                "your report — do not re-read a file you've already read. "
-                "After successfully calling write_report, do not repeat the full "
-                "report content in your final response — confirm the file path "
-                "and give a 1-2 sentence highlight of the most important finding."
+                "This is a small project (5-15 files). Explore efficiently: ... "
+                "Read at most 10 files total before responding. "
+                "\n\nIMPORTANT — output mode: if the user's request asks for a saved "
+                "file or report.md, call write_report and then confirm the file path "
+                "with a brief highlight. If the user's request asks for findings, "
+                "suggestions, or an opinion directly, do NOT call write_report — give "
+                "your complete analysis in your final text response instead."
             )
         },
         {"role": "user", "content": user_query},
@@ -70,51 +73,30 @@ def agent(user_query: str, max_iteration: int = 20):
     # iteration counter
     iteration = 0
 
-    print(f"User: {user_query}\n")
+    print_request_header(user_query, provider, model) #CLI logger
 
     # ===== Agentic loop ======
     while iteration < max_iteration:
         iteration += 1
 
-        # response = client.chat.completions.create(
-        #     model=model, messages=messages, tools=tools, tool_choice="auto"
-        # )
-        try:
-            response = client.chat.completions.create(
-                model=model, messages=messages, tools=tools, tool_choice="auto"
-            )
-        except RateLimitError as e:
-            wait_time = 5  # or parse from e.message if you want to be precise
-            print(f"Rate limited, waiting {wait_time}s and retrying...")
-            time.sleep(wait_time)
-            response = client.chat.completions.create(
-                model=model, messages=messages, tools=tools, tool_choice="auto"
-            )
+        response = call_llm(provider, messages, tools, model)
 
         # ==== tool call ====
-        if response.choices[0].message.tool_calls:
-            # messages.append(response.choices[0].message) # pydantic groq s
-            messages.append({
-                "role": "assistant",
-                "content": response.choices[0].message.content,
-                "tool_calls": response.choices[0].message.tool_calls,
-            })
+        if response["tool_calls"]:
+            messages.append(build_assistant_message(provider, response))
 
-            print(
-                f"Iteration {iteration}: Model called {len(response.choices[0].message.tool_calls)} tool(s)"
-            )
+            print_iteration_header(iteration, response) #CLI logger
 
             # === Tool call from this turn ===
-            for tool_call in response.choices[0].message.tool_calls:
-                function_name = tool_call.function.name
-                function_args = json.loads(tool_call.function.arguments)
+            for tc in response["tool_calls"]:
+                function_name = tc["name"]
+                function_args = tc["arguments"]
 
-                print(f"  → {function_name}({function_args})")
+                print_tool_call(function_name, function_args) #CLI logger
 
                 # === Execute tool ===
                 try:
-                    execute_tool = available_tools[function_name]
-                    result = execute_tool(**function_args)
+                    result = available_tools[function_name](**function_args)
                 except TypeError as e:
                     result = f"ERROR: Invalid arguments for '{function_name}': {e}. Check the tool's parameter list and retry with only valid parameters."
                 except Exception as e:
@@ -124,7 +106,7 @@ def agent(user_query: str, max_iteration: int = 20):
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": tool_call.id,
+                        "tool_call_id": tc["id"],
                         "name": function_name,
                         "content": result
                     }
@@ -132,20 +114,50 @@ def agent(user_query: str, max_iteration: int = 20):
 
                 # Shrink large tool-call arguments after they've been executed
                 if function_name == "write_report":
-                    tool_call.function.arguments = json.dumps({
-                        "content": "[cleared — full report already written to disk]",
-                        "project_name": function_args.get("project_name"),
-                    })
+                    tc["arguments"] = {"content": "[cleared — already saved]", "project_name": function_args.get("project_name")}
 
                 # # clear old tool results before the next request goes out
                 # messages = clear_old_tool_results(messages, keep_recent=6)
 
         else:
             # Final answer
-            return f"Assistant: {response.choices[0].message.content}"
+            return f"Assistant: {response["content"]}"
 
 
 
-user_query = "Analyze the project at /mnt/shared/Programs/PythonProjects/mcp and write a report.md with 3 improvement suggestions"
-result = agent(user_query)
-print(result)
+
+
+
+
+# ========================================================================================
+#  CLI Output Logger
+# ========================================================================================
+def shorten(value, limit=100):
+    if isinstance(value, str) and len(value) > limit:
+        return value[:limit] + "..."
+    return value
+
+
+def print_request_header(user_query, provider, model):
+    print(f"📩 User: {user_query}")
+    print(f"🤖 Model: {provider} / {model}")
+    print()
+
+
+def print_iteration_header(iteration, response):
+    tool_count = len(response.get("tool_calls", []))
+    print(f"⏳ Iteration {iteration}  •  {tool_count} tool{'s' if tool_count != 1 else ''}")
+
+
+def print_tool_call(function_name, function_args):
+    tool_icons = {
+        "list_directory": "📁",
+        "read_file": "📄",
+        "web_search": "🌐",
+        "write_report": "📝",
+    }
+    icon = tool_icons.get(function_name, "🔧")
+
+    print(f"  {icon} {function_name}")
+    for key, value in function_args.items():
+        print(f"    {key}: {shorten(value)}")

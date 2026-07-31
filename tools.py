@@ -239,7 +239,13 @@ tools = [
         "type": "function",
         "function": {
             "name": "write_report",
-            "description": "Saves the final analysis report as a timestamped markdown file in the 'reports' folder.",
+            "description": (
+                "Saves the final analysis report as a timestamped markdown file in the "
+                "'reports' folder. ONLY use this tool if the user explicitly asks for a "
+                "saved file, a report.md, or a written document. If the user just wants "
+                "your findings or suggestions in the conversation, answer directly in "
+                "your final response instead — do not call this tool."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
